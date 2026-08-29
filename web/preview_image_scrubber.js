@@ -230,6 +230,16 @@ app.registerExtension({
             this._scrubIndex = 0;
             this._scrubRand = Date.now();
             this._scrubUpdateView?.();
+            // Fetch+decode every frame now, in the background, so a fast hold
+            // on next/prev later swaps already-cached images instead of racing
+            // the network per step (which is what made scrubbing skip frames).
+            // Keep references around so the browser doesn't drop the decoded
+            // bitmaps before they're used.
+            this._scrubPreload = this._scrubImages.map((info) => {
+                const preload = new Image();
+                preload.src = imageURL(info, this._scrubRand);
+                return preload;
+            });
             return r;
         };
 
