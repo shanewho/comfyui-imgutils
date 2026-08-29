@@ -25,7 +25,7 @@ function injectStyle() {
             background:#111; border-radius:4px; overflow:hidden; }
         .imgutils-scrub-imgwrap { position:relative; flex:1 1 auto; min-height:0;
             display:flex; align-items:center; justify-content:center; background:#000; }
-        .imgutils-scrub-imgwrap img { max-width:100%; max-height:100%; object-fit:contain;
+        .imgutils-scrub-imgwrap img { width:100%; height:100%; object-fit:contain;
             pointer-events:none; }
         .imgutils-scrub-empty { position:absolute; inset:0; display:flex;
             align-items:center; justify-content:center; color:#888; font-size:12px; }
@@ -62,6 +62,7 @@ app.registerExtension({
             this._scrubImages = [];
             this._scrubIndex = 0;
             this._scrubRand = 0;
+            this._scrubPromoted = new Map(); // frame index -> promoted {filename,subfolder,type}
 
             const root = document.createElement("div");
             root.className = "imgutils-scrub";
@@ -175,11 +176,40 @@ app.registerExtension({
                 btnRight.addEventListener(ev, stopHold);
             }
 
-            btnOpen.addEventListener("click", (e) => {
+            btnOpen.addEventListener("click", async (e) => {
                 e.stopPropagation();
                 if (!this._scrubImages.length) return;
-                const info = this._scrubImages[this._scrubIndex];
-                window.open(imageURL(info, this._scrubRand), "_blank");
+                const index = this._scrubIndex;
+                const info = this._scrubImages[index];
+
+                // Open the tab synchronously (inside the click handler) so
+                // popup blockers don't swallow it once we go async below.
+                const tab = window.open("", "_blank");
+
+                const already = this._scrubPromoted.get(index);
+                if (already) {
+                    if (tab) tab.location.href = imageURL(already, this._scrubRand);
+                    return;
+                }
+
+                try {
+                    const resp = await api.fetchApi("/imgutils/promote_frame", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            filename: info.filename,
+                            subfolder: info.subfolder ?? "",
+                            type: info.type ?? "temp",
+                        }),
+                    });
+                    if (!resp.ok) throw new Error(`promote_frame failed: ${resp.status}`);
+                    const saved = await resp.json();
+                    this._scrubPromoted.set(index, saved);
+                    if (tab) tab.location.href = imageURL(saved, this._scrubRand);
+                } catch (err) {
+                    console.error("[imgutils] failed to save frame to outputs:", err);
+                    if (tab) tab.close();
+                }
             });
 
             slider.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -202,11 +232,14 @@ app.registerExtension({
             root.addEventListener("blur", stopHold);
             root.addEventListener("pointerdown", () => root.focus());
 
-            // Naming the widget "$$canvas-image-preview" is required: the core
-            // frontend only adds its own multi-image canvas carousel widget when
-            // no widget with that exact name exists yet (checked every draw in
-            // showCanvasImagePreview). This suppresses the built-in carousel so
-            // only our single-frame scrubber renders.
+            // The node's Python side returns frames under a non-standard UI key
+            // (not "images"), which is what actually keeps both the legacy
+            // canvas carousel and the newer Vue node-card media grid from
+            // auto-rendering — both key specifically off an "images" field.
+            // Naming this widget "$$canvas-image-preview" is just a cheap extra
+            // safety net for the legacy canvas path (see showCanvasImagePreview
+            // in core): it skips adding its own carousel widget if one with
+            // this exact name already exists.
             // No computeSize override here on purpose: setting one shadows the
             // DOM widget's built-in computeLayoutSize, which is what lets the
             // widget (and therefore the image) grow/shrink as the node is
@@ -226,9 +259,10 @@ app.registerExtension({
         const onExecuted = nodeType.prototype.onExecuted;
         nodeType.prototype.onExecuted = function (message) {
             const r = onExecuted?.apply(this, arguments);
-            this._scrubImages = message?.images || [];
+            this._scrubImages = message?.imgutils_frames || [];
             this._scrubIndex = 0;
             this._scrubRand = Date.now();
+            this._scrubPromoted = new Map();
             this._scrubUpdateView?.();
             // Fetch+decode every frame now, in the background, so a fast hold
             // on next/prev later swaps already-cached images instead of racing
