@@ -27,6 +27,17 @@ function imageNodeFor(item) {
     return options?.image_upload && typeof node.pasteFiles === "function" ? node : null;
 }
 
+/**
+ * Browsers name every pasted image "image.png". If the input already points at a
+ * missing image.png (say, in a workflow from another machine), its preview would
+ * stay broken because the URL doesn't change, so give pasted images their own name.
+ * Copied files keep theirs.
+ */
+function withUniqueName(file) {
+    if (!/^image\.\w+$/.test(file.name)) return file;
+    return new File([file], file.name.replace("image", `pasted-${Date.now()}`), { type: file.type });
+}
+
 function onPaste(e) {
     const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
     if (!files.length) return;
@@ -50,7 +61,7 @@ function onPaste(e) {
 
     const hovered = imageNodeFor(hoveredElement?.closest?.(ITEM));
     const node = hovered ?? (nodes.size === 1 ? [...nodes][0] : null);
-    if (node) node.pasteFiles(files);
+    if (node) node.pasteFiles(files.map(withUniqueName));
     else toast("This app has several image inputs. Hover over the one you want, then paste.");
 }
 
@@ -65,8 +76,7 @@ async function pasteFromClipboard(node) {
             const type = entry.types.find((t) => t.startsWith("image/"));
             if (!type) continue;
             const blob = await entry.getType(type);
-            // Same name the browser gives an image pasted with Cmd/Ctrl+V.
-            node.pasteFiles([new File([blob], `image.${type.split("/")[1]}`, { type })]);
+            node.pasteFiles([withUniqueName(new File([blob], `image.${type.split("/")[1]}`, { type }))]);
             return;
         }
         toast("No image found on the clipboard. For copied files, use Cmd/Ctrl+V.");
